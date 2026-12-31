@@ -4,6 +4,7 @@
 use crate::ai::{self, Strength};
 use crate::anim::{Anim, Style};
 use crate::audio::{Audio, Sound};
+use crate::ring::{Bout, DIVE};
 use crate::game::{self, Game, Status, find_move, landing, legal_moves};
 use crate::raster::{Canvas, Vec3};
 use crate::rng::Rng;
@@ -23,13 +24,18 @@ pub enum Mode {
     Watch,
 }
 
-pub const MENU: [&str; 8] = ["New game as White", "New game as Black", "Two players", "Watch the computer", "Strength", "Fights", "Resume", "Quit"];
+pub const MENU: [&str; 9] = ["New game as White", "New game as Black", "Two players", "Watch the computer", "Strength", "Fights", "Captures", "Resume", "Quit"];
 
 pub struct App {
     pub game: Game,
     pub mode: Mode,
     pub strength: Strength,
     pub style: Style,
+    /// captures are fought out in the ring, and can be lost
+    pub duels: bool,
+    pub bout: Option<Bout>,
+    /// the terminal tells when a key is let go
+    pub exact: bool,
     rng: Rng,
     pub audio: Audio,
     pub cam: Camera,
@@ -107,6 +113,9 @@ impl App {
             mode,
             strength,
             style,
+            duels: false,
+            bout: None,
+            exact: false,
             rng: Rng::new(seed),
             audio,
             cam,
@@ -137,7 +146,10 @@ impl App {
         let audio = std::mem::replace(&mut self.audio, Audio::none());
         let seed = self.rng.next();
         let (y, f, c, a) = (self.y_scale, self.frame, self.canvas.take(), self.view_area);
+        let (d, x) = (self.duels, self.exact);
         *self = App::new(mode, self.strength, self.style, seed, audio);
+        self.duels = d;
+        self.exact = x;
         self.y_scale = y;
         self.frame = f;
         self.canvas = c;
@@ -176,7 +188,7 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        self.anim.is_some() || self.thinking.is_some() || (self.cam.yaw - self.yaw_goal).abs() > 1e-3 || self.drag.is_some() || (self.show_en_prise && self.watched().is_some())
+        self.anim.is_some() || self.bout.is_some() || self.thinking.is_some() || (self.cam.yaw - self.yaw_goal).abs() > 1e-3 || self.drag.is_some() || (self.show_en_prise && self.watched().is_some())
     }
 
     pub fn idle_for(&self) -> Duration {
@@ -189,6 +201,10 @@ impl App {
         self.cam.yaw += (self.yaw_goal - self.cam.yaw) * k;
         if (self.yaw_goal - self.cam.yaw).abs() < 1e-3 {
             self.cam.yaw = self.yaw_goal;
+        }
+        if self.bout.is_some() {
+            self.step_bout(dt);
+            return;
         }
         if let Some(a) = self.anim.as_mut() {
             for s in a.advance(dt) {
@@ -222,14 +238,48 @@ impl App {
         }
     }
 
+    fn step_bout(&mut self, dt: f32) {
+        // the menu and the help stop the clock
+        if self.menu.is_some() || self.help {
+            return;
+        }
+        let Some(b) = self.bout.as_mut() else { return };
+        for s in b.step(dt) {
+            self.audio.play(s);
+        }
+        if b.done() {
+            let (m, won) = (b.mv, b.won());
+            log::info!("duel over after {:.1} s: the {} {}", b.duel.t, game::name(b.p.piece), if won { "takes" } else { "falls" });
+            self.bout = None;
+            if won {
+                self.game.play(m);
+                self.audio.play(if m.promotion.is_some() { Sound::Crown } else { Sound::Move });
+            } else {
+                self.game.lose(m);
+            }
+            self.after_move();
+        }
+    }
+
+    /// Who a person plays: the taker, the taken.
+    pub fn hands_of(&self, taker: Color) -> [bool; 2] {
+        match self.mode {
+            Mode::White => [taker == Color::White, taker == Color::Black],
+            Mode::Black => [taker == Color::Black, taker == Color::White],
+            Mode::Two => [true, true],
+            Mode::Watch => [false, false],
+        }
+    }
+
     fn think(&mut self) {
         let (tx, rx) = channel();
         let board = self.game.board.clone();
         let history = self.game.hashes();
         let strength = self.strength;
         let mut rng = Rng::new(self.rng.next());
+        let duels = self.duels;
         std::thread::spawn(move || {
-            let _ = tx.send(ai::choose(&board, &history, strength, &mut rng));
+            let _ = tx.send(ai::choose(&board, &history, strength, duels, &mut rng));
         });
         self.thinking = Some((rx, self.generation));
     }
@@ -237,6 +287,15 @@ impl App {
     pub fn play(&mut self, m: Move) {
         self.selected = None;
         self.promoting = None;
+        self.ended = 0.0;
+        if self.duels && game::beaten(&self.game.board, m).is_some() {
+            let p = game::describe(&self.game.board, m);
+            log::info!("duel: {} {} for {}", game::side(p.colour), p.san, p.to);
+            let human = self.hands_of(p.colour);
+            let seed = self.rng.next();
+            self.bout = Some(Bout::new(m, p, &self.game.board, human, self.strength.level(), self.exact, seed));
+            return;
+        }
         let p = self.game.play(m);
         log::info!("move {} ({} {} {} -> {}), captured {:?}", p.san, game::side(p.colour), game::name(p.piece), p.from, p.to, p.captured.map(|(k, s)| (game::name(k), s.to_string())));
         self.anim = Some(Anim::new(p, self.style));
@@ -275,6 +334,9 @@ impl App {
     /// A square picked, by click or by Enter on the cursor.
     pub fn choose(&mut self, sq: Square) {
         self.cursor = sq;
+        if self.bout.is_some() {
+            return;
+        }
         if self.anim.is_some() {
             self.skip();
             return;
@@ -327,6 +389,13 @@ impl App {
         self.anim = None;
         self.thinking = None;
         self.generation += 1;
+        if self.bout.take().is_some() {
+            // the capture is not made yet: it was only tried
+            self.selected = None;
+            if self.mode == Mode::Two || self.human_turn() {
+                return;
+            }
+        }
         self.selected = None;
         self.promoting = None;
         if !self.game.undo() {
@@ -422,6 +491,16 @@ impl App {
                 marks[self.cursor as usize] = if self.selected == Some(self.cursor) { Mark::Selected } else { Mark::Cursor };
             }
         }
+        // the way into a duel: down at the square
+        if let Some(b) = &self.bout {
+            let k = ease(b.t / DIVE);
+            let (_, sq) = b.p.captured.expect("a capture");
+            cam.target = cam.target.add(square_pos(sq).add(Vec3::new(0.0, 0.4, 0.0)).sub(cam.target).scale(k));
+            cam.zoom *= 1.0 + 3.5 * k * k;
+            marks = [Mark::None; 64];
+            marks[sq as usize] = Mark::Check;
+            marks[b.p.from as usize] = Mark::Selected;
+        }
         let mated = match self.status() {
             Status::Mate(w) if self.anim.is_none() => Some(board.king(!w)),
             _ => None,
@@ -502,6 +581,51 @@ mod tests {
         assert!(a.human_turn());
         a.undo();
         assert_eq!(a.game.played.len(), 0);
+    }
+
+    #[test]
+    fn a_duel_decides_a_capture_and_can_be_taken_back() {
+        let mut won = 0;
+        for seed in 1..=12 {
+            let mut a = App::new(Mode::Two, Strength::Normal, Style::Quick, seed, Audio::none());
+            a.duels = true;
+            a.game.board = "6k1/8/8/3r4/8/2N5/8/6K1 w - - 0 1".parse().unwrap();
+            a.choose(Square::C3);
+            a.choose(Square::D5);
+            let b = a.bout.as_mut().expect("a duel");
+            assert_eq!(b.human, [true; 2]);
+            b.hand_over([true; 2]);
+            for _ in 0..4000 {
+                a.step(0.03);
+            }
+            assert!(a.bout.is_none());
+            assert_eq!(a.game.played.len(), 1);
+            assert_eq!(a.game.board.side_to_move(), Color::Black);
+            let on = a.game.board.color_on(Square::D5);
+            assert_eq!(on == Some(Color::White), !a.game.played[0].lost);
+            won += usize::from(on == Some(Color::White));
+            a.undo();
+            assert_eq!(a.game.board.piece_on(Square::C3), Some(Piece::Knight));
+        }
+        assert!(won > 6, "knights eat rooks: {won} of 12");
+    }
+
+    #[test]
+    fn a_whole_game_of_duels() {
+        let mut a = app(Mode::Watch);
+        a.duels = true;
+        for _ in 0..60_000 {
+            a.step(0.1);
+            let _ = a.view();
+            if a.status().over() || a.game.played.len() >= 60 {
+                break;
+            }
+            if a.thinking() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert!(a.status().over() || a.game.played.len() >= 60, "{}", a.snapshot());
+        assert!(a.game.played.iter().any(|p| p.lost || p.captured.is_some()));
     }
 
     #[test]

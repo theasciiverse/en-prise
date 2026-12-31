@@ -101,6 +101,17 @@ pub struct Figure {
     pub pick: u16,
 }
 
+/// The place of a duel.
+pub struct Ring<'a> {
+    pub floor: [f32; 3],
+    /// the radius of the floor, and of what is not on fire
+    pub full: f32,
+    pub r: f32,
+    pub pillars: &'a [(f32, f32)],
+    /// the radius of a pillar
+    pub pillar: f32,
+}
+
 pub struct Scene {
     pub proj: Projection,
     view: Mat3,
@@ -156,6 +167,59 @@ impl Scene {
         }
     }
 
+    /// The ring of a duel: a round floor in the square's colour with a
+    /// checker cut into it, hot outside `r`, and the pillars.
+    fn ring(&self, out: &mut Vec<Tri>, ring: &Ring) {
+        let Ring { floor, full, r, pillars, pillar } = *ring;
+        let (rings, seg) = (7, 40);
+        let p = |a: f32, r: f32, y: f32| Vec3::new(a.cos() * r, y, a.sin() * r);
+        let turn = |i: usize| i as f32 / seg as f32 * std::f32::consts::TAU;
+        for k in 0..rings {
+            let (r0, r1) = (full * k as f32 / rings as f32, full * (k + 1) as f32 / rings as f32);
+            let hot = (r0 + r1) / 2.0 > r;
+            for i in 0..seg {
+                let shade = if (k + i / 4) % 2 == 0 { 0.62 } else { 0.52 };
+                let mut rgb = floor.map(|c| c * shade);
+                if hot {
+                    rgb = [150.0 + 70.0 * self.pulse, 50.0, 26.0];
+                }
+                let (a, b) = (turn(i), turn(i + 1));
+                self.quad(out, [p(a, r0, 0.0), p(b, r0, 0.0), p(b, r1, 0.0), p(a, r1, 0.0)], rgb, 0);
+            }
+        }
+        // a rim, and the drop below it
+        for i in 0..seg {
+            let (a, b) = (turn(i), turn(i + 1));
+            self.quad(out, [p(a, full, 0.0), p(b, full, 0.0), p(b, full + 0.22, 0.0), p(a, full + 0.22, 0.0)], [96.0, 64.0, 40.0], 0);
+            self.quad(out, [p(a, full + 0.22, 0.0), p(b, full + 0.22, 0.0), p(b, full + 0.22, -0.35), p(a, full + 0.22, -0.35)], FRAME, 0);
+        }
+        for q in pillars {
+            let at = |a: f32, r: f32, y: f32| Vec3::new(q.0 + a.cos() * r, y, q.1 + a.sin() * r);
+            let n = 8;
+            for i in 0..n {
+                let (a, b) = (i as f32 / n as f32 * std::f32::consts::TAU, (i + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                for (r0, y0, r1, y1, c) in [(pillar, 0.0, pillar, 0.12, 0.8), (pillar * 0.8, 0.12, pillar * 0.72, 0.85, 1.0), (pillar, 0.85, pillar, 0.98, 0.9), (pillar, 0.98, 0.0, 0.98, 1.05)] {
+                    self.quad(out, [at(a, r0, y0), at(b, r0, y0), at(b, r1, y1), at(a, r1, y1)], [168.0 * c, 164.0 * c, 176.0 * c], 0);
+                }
+                // its shadow
+                self.push(out, [Vec3::new(q.0 + 0.12, 0.004, q.1 - 0.08), at(a, pillar * 1.5, 0.004), at(b, pillar * 1.5, 0.004)], [40.0, 32.0, 28.0], false, 0);
+            }
+        }
+    }
+
+    pub fn draw_ring(&self, canvas: &mut Canvas, ring: &Ring, figures: &[Figure], fx: &[Fx]) {
+        canvas.clear([30.0, 18.0, 28.0], [6.0, 5.0, 10.0]);
+        let mut tris = Vec::with_capacity(8000);
+        self.ring(&mut tris, ring);
+        self.figures(&mut tris, figures);
+        for f in fx {
+            self.fx(&mut tris, f);
+        }
+        for t in &tris {
+            canvas.draw(&self.proj, t);
+        }
+    }
+
     fn fx(&self, out: &mut Vec<Tri>, f: &Fx) {
         match *f {
             Fx::Spark { pos, size, rgb } => {
@@ -188,27 +252,31 @@ impl Scene {
         canvas.clear([22.0, 20.0, 30.0], [6.0, 6.0, 10.0]);
         let mut tris = Vec::with_capacity(6000);
         self.board(&mut tris, marks);
+        self.figures(&mut tris, figures);
+        for f in fx {
+            self.fx(&mut tris, f);
+        }
+        for t in &tris {
+            canvas.draw(&self.proj, t);
+        }
+    }
+
+    fn figures(&self, tris: &mut Vec<Tri>, figures: &[Figure]) {
         let mut w: Vec<WTri> = Vec::with_capacity(400);
         for f in figures {
             w.clear();
             model::build(f.piece, f.colour, &f.pose, &mut w);
             for t in &w {
-                self.push(&mut tris, t.v, t.rgb, t.lit, f.pick);
+                self.push(tris, t.v, t.rgb, t.lit, f.pick);
             }
             // a shadow under a figure in the air
             if f.pose.lift > 0.05 {
                 let p = f.pose.pos;
                 let r = 0.3 / (1.0 + f.pose.lift);
                 let s = [Vec3::new(p.x - r, 0.003, p.z - r), Vec3::new(p.x + r, 0.003, p.z - r), Vec3::new(p.x + r, 0.003, p.z + r), Vec3::new(p.x - r, 0.003, p.z + r)];
-                self.push(&mut tris, [s[0], s[1], s[2]], [20.0, 16.0, 14.0], false, 0);
-                self.push(&mut tris, [s[0], s[2], s[3]], [20.0, 16.0, 14.0], false, 0);
+                self.push(tris, [s[0], s[1], s[2]], [20.0, 16.0, 14.0], false, 0);
+                self.push(tris, [s[0], s[2], s[3]], [20.0, 16.0, 14.0], false, 0);
             }
-        }
-        for f in fx {
-            self.fx(&mut tris, f);
-        }
-        for t in &tris {
-            canvas.draw(&self.proj, t);
         }
     }
 }

@@ -2,9 +2,11 @@ mod ai;
 mod anim;
 mod app;
 mod audio;
+mod duel;
 mod game;
 mod model;
 mod raster;
+mod ring;
 mod rng;
 mod scene;
 mod ui;
@@ -12,7 +14,8 @@ mod ui;
 use ai::Strength;
 use anim::Style;
 use app::{App, MENU, Mode};
-use cozy_chess::Piece;
+use cozy_chess::{Color, Piece};
+use ring::Press;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEvent,
     MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -24,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const SNAPSHOT_EVERY: Duration = Duration::from_millis(500);
 
-const HELP: &str = "en-prise [--black | --two | --watch] [--easy | --hard] [--quick | --no-fights]
+const HELP: &str = "en-prise [--black | --two | --watch] [--easy | --hard] [--quick | --no-fights] [--duel]
 
 En Prise: chess where the pieces fight, on an isometric board in the
 terminal. Every capture is played out: the pawn's spear, the knight's
@@ -43,6 +46,10 @@ q quits. Drag the board to turn and tilt it.
   --easy, --hard the computer's strength (default: normal)
   --quick        fights at double speed
   --no-fights    captures without fights
+  --duel         every capture is a duel you fight yourself, and can lose:
+                 arrows walk, Space strikes, X dodges, Tab lets the
+                 computer fight for you (two players: White WASD, Space
+                 and C, Black arrows, Enter and /)
   --seed N       fixed random seed
   --mute         start with the sound off
   --fps N        frames a second while things move (default 30)
@@ -90,11 +97,12 @@ fn main() -> io::Result<()> {
         Style::Full
     };
     if let Some(path) = after("--shot") {
-        return shot(&path, after("--fen"), after("--move"), after("--at").and_then(|v| v.parse().ok()).unwrap_or(1.0), after("--size"), style);
+        return shot(&path, after("--fen"), after("--move"), after("--at").and_then(|v| v.parse().ok()).unwrap_or(1.0), after("--size"), style, has("--duel"));
     }
     // open audio before the alternate screen, so any ALSA chatter lands above it
     let audio = audio::Audio::new(has("--mute"));
     let mut app = App::new(mode, strength, style, seed, audio);
+    app.duels = has("--duel");
     let fps: f32 = after("--fps").and_then(|v| v.parse().ok()).unwrap_or(30.0f32).clamp(5.0, 60.0);
     app.frame = Duration::from_secs_f32(1.0 / fps);
     log::info!("start version {} mode {mode:?} strength {} fights {} seed {seed} audio {}", env!("CARGO_PKG_VERSION"), strength.name(), style.name(), app.audio.available());
@@ -106,6 +114,7 @@ fn main() -> io::Result<()> {
         execute!(io::stdout(), PushKeyboardEnhancementFlags(flags))?;
     }
     execute!(io::stdout(), EnableMouseCapture)?;
+    app.exact = kitty;
     app.y_scale = cell_y_scale();
     let size = terminal.size()?;
     log::info!("terminal {}x{} kitty_keyboard {kitty} y_scale {:.3}", size.width, size.height, app.y_scale);
@@ -131,7 +140,7 @@ fn cell_y_scale() -> f32 {
 
 /// A frame drawn without a terminal, as a PPM picture: a position, a move,
 /// and how far into it. For checking the fights by eye.
-fn shot(path: &str, fen: Option<String>, mv: Option<String>, at: f32, size: Option<String>, style: Style) -> io::Result<()> {
+fn shot(path: &str, fen: Option<String>, mv: Option<String>, at: f32, size: Option<String>, style: Style, duel: bool) -> io::Result<()> {
     let (w, h) = size.and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))).unwrap_or((100, 30));
     let mut app = App::new(Mode::Two, Strength::Easy, style, 1, audio::Audio::none());
     if let Some(f) = fen {
@@ -148,7 +157,15 @@ fn shot(path: &str, fen: Option<String>, mv: Option<String>, at: f32, size: Opti
             _ => None,
         });
         let m = game::find_move(&app.game.board, from, to, promo).ok_or_else(|| io::Error::other("not a legal move"))?;
+        app.duels = duel;
         app.play(m);
+        if let Some(b) = app.bout.as_mut() {
+            b.hand_over([true; 2]);
+            for _ in 0..(at * 30.0) as usize {
+                b.step(1.0 / 30.0);
+            }
+            b.human = [true, false];
+        }
         if let Some(a) = app.anim.as_mut() {
             a.advance(at);
         }
@@ -209,8 +226,50 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> io::Result<()>
     }
 }
 
+/// A key in a duel; false when it is not one of the duel's.
+fn duel_key(app: &mut App, k: KeyEvent) -> bool {
+    let Some(b) = app.bout.as_ref() else { return false };
+    if k.modifiers.contains(KeyModifiers::CONTROL) {
+        return false;
+    }
+    let two = app.mode == Mode::Two;
+    let who = app.hands_of(b.p.colour);
+    // (is it the left hand's side of the keyboard, what it does)
+    let (left, press) = match k.code {
+        KeyCode::Left => (false, Press::Way(0)),
+        KeyCode::Right => (false, Press::Way(1)),
+        KeyCode::Up => (false, Press::Way(2)),
+        KeyCode::Down => (false, Press::Way(3)),
+        KeyCode::Char('a' | 'A') => (true, Press::Way(0)),
+        KeyCode::Char('d' | 'D') => (true, Press::Way(1)),
+        KeyCode::Char('w' | 'W') => (true, Press::Way(2)),
+        KeyCode::Char('s' | 'S') => (true, Press::Way(3)),
+        KeyCode::Char(' ') => (true, Press::Strike),
+        KeyCode::Enter => (false, Press::Strike),
+        KeyCode::Char('c' | 'C' | 'x' | 'X') => (true, Press::Dodge),
+        KeyCode::Char('/' | '-') => (false, Press::Dodge),
+        KeyCode::Tab if k.kind == KeyEventKind::Press => {
+            if app.mode != Mode::Watch
+                && let Some(b) = app.bout.as_mut()
+            {
+                b.hand_over(who);
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    let i = if two { b.index(if left { Color::White } else { Color::Black }) } else { usize::from(!who[0]) };
+    if let Some(b) = app.bout.as_mut() {
+        b.press(i, press, k.kind != KeyEventKind::Release, k.kind == KeyEventKind::Repeat);
+    }
+    true
+}
+
 fn key(app: &mut App, k: KeyEvent) {
     log::debug!("key {:?} {:?} {:?}", k.code, k.kind, k.modifiers);
+    if app.bout.is_some() && app.menu.is_none() && !app.help && duel_key(app, k) {
+        return;
+    }
     if k.kind == KeyEventKind::Release {
         return;
     }
@@ -243,7 +302,12 @@ fn key(app: &mut App, k: KeyEvent) {
                         app.style = app.style.next();
                         return;
                     }
-                    7 => app.quit = true,
+                    6 => {
+                        app.duels = !app.duels;
+                        log::info!("duels {}", app.duels);
+                        return;
+                    }
+                    8 => app.quit = true,
                     _ => {}
                 }
                 app.menu = None;
@@ -311,7 +375,7 @@ fn key(app: &mut App, k: KeyEvent) {
 fn mouse(app: &mut App, m: MouseEvent) {
     log::debug!("mouse {:?} at {},{} {:?}", m.kind, m.column, m.row, m.modifiers);
     app.touch();
-    if app.help || app.menu.is_some() || app.promoting.is_some() {
+    if app.help || app.menu.is_some() || app.promoting.is_some() || app.bout.is_some() {
         return;
     }
     let v = app.view_area;

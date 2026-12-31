@@ -24,9 +24,32 @@ Interplay's title and is not used.
 
 ## Open
 
-- An Archon-style mode (Free Fall Associates, 1983), where the two pieces
-  really fight and the winner keeps the square, was saved for later by
-  David (2026-10-20), maybe as a choice beside the shown fights. Not built.
+Nothing just now.
+
+## Duels (0.2.0, 2026-12-31)
+
+The Archon-style mode David saved for later on 2026-10-20 and asked for on
+2026-12-31. Off by default ("Captures: as in chess"); menu or `--duel`.
+
+- The loser's piece goes, whoever it is; a beaten king is driven back to
+  his square and may not castle after. Notation: `Nxd5 ✗`
+- `game::beaten` gives the position after a lost duel, or None when it
+  would leave the taker's own king open: then there is no duel and chess
+  decides. So check, mate and pins need no new rules
+- `src/duel.rs`: the fight at 60 steps a second, no drawing, same seed same
+  fight. `stats` holds the six fighters. The ring closes from 20 s on.
+  Taker +12% health, own colour's square +12%
+- The computer weighs a capture by `ODDS`, measured per strength with
+  `cargo test --release the_odds_table -- --ignored --nocapture` (seconds);
+  after changing `stats` paste the new table, `the_table_is_still_true`
+  fails otherwise
+- `src/ring.rs`: `Bout`: keys, the way in, figures, effects. Terminals that
+  report no key releases: a key counts as held while it repeats; two
+  players there steer (press to walk, again to stop)
+- `--shot out.ppm --duel --fen ... --move ... --at SECONDS`: a frame
+- `asciiverse/play-check.py target/release/en-prise`: 17 checks, 45 s
+
+Not tuned by a person yet: the fighters' numbers and the bots.
 
 ## Status (0.1.0, 2026-11-16): playable
 

@@ -28,6 +28,30 @@ Every capture is a fight, and every piece has its own way of winning one:
 
 Chess has already decided who wins. The fight is the victory lap.
 
+## Unless you'd rather fight it yourself
+
+Turn on **Captures: you fight!** in the menu (or start with `--duel`), and
+chess no longer decides anything. The two pieces step into a round ring
+with every surviving piece looking on, and they fight it out, with you at
+the controls of yours. Win and the square is yours. Lose, and the piece
+that came to take is the piece that's gone.
+
+- **The pawn** jabs with its spear: quick, light, and it has to get close
+- **The knight** leaps, and everything under the landing regrets it
+- **The bishop** throws bolts of light, straight and far; stand behind a pillar
+- **The rook** lobs stones over the pillars; a ring on the floor shows where they land
+- **The queen** throws a ring of light all round her
+- **The king** swings his sword in one great sweep
+
+The piece that attacks arrives with a run-up, and a piece on a square of
+its own color stands firmer. A queen is still a queen, but a pawn with
+quick feet can bring one down, and you'll tell people about it. Dawdle and
+the ring starts to close, with fire outside it.
+
+One thing is sacred: when losing would leave a king open to be taken,
+there is no duel, and the capture simply happens. Check is check, and mate
+is mate.
+
 And because every piece you leave hanging is about to meet one of the
 above, En Prise watches your back: any piece of yours that can be taken
 for profit glows red. It is *en prise*. Do something about it.
@@ -51,6 +75,7 @@ carnage.
 cargo run --release                  # you play White
 cargo run --release -- --watch       # the computer against itself
 cargo run --release -- --black --hard --quick
+cargo run --release -- --duel        # fight your own captures
 ```
 
 - Click a piece and then where it goes, or move the cursor with the arrows
@@ -58,6 +83,9 @@ cargo run --release -- --black --hard --quick
 - **Space**: skip a fight; **d**: fights full, quick or off
 - **u**: take back; **, .**: turn the board a quarter; drag to turn and tilt
 - **p**: en prise marks on or off; **+ -**: zoom; **0**: look home
+- In a duel: **arrows** walk, **Space** strikes, **X** dodges, **Tab** lets
+  the piece fight for itself. Two players: White has **WASD**, **Space** and
+  **C**, Black the **arrows**, **Enter** and **/**
 - **m**: sound; **Esc**: menu (sides, two players, watch, strength,
   fights); **?**: help; **q**: quit
 

@@ -3,7 +3,7 @@
 //! en prise.
 
 use cozy_chess::util::display_san_move;
-use cozy_chess::{BitBoard, Board, Color, GameStatus, Move, Piece, Rank, Square, File, get_bishop_moves, get_king_moves, get_knight_moves, get_pawn_attacks, get_rook_moves};
+use cozy_chess::{BitBoard, Board, BoardBuilder, Color, GameStatus, Move, Piece, Rank, Square, File, get_bishop_moves, get_king_moves, get_knight_moves, get_pawn_attacks, get_rook_moves};
 
 /// What a move did, worked out before it is played, for the animation.
 #[derive(Clone, Debug)]
@@ -20,6 +20,9 @@ pub struct Played {
     pub rook: Option<(Square, Square)>,
     pub promotion: Option<Piece>,
     pub san: String,
+    /// a duel lost: the piece that came to take fell, and nothing was taken
+    /// (a beaten king goes back to his square)
+    pub lost: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,7 +170,43 @@ pub fn describe(b: &Board, mv: Move) -> Played {
         let sq = Square::new(mv.to.file(), mv.from.rank());
         captured = Some((Piece::Pawn, sq));
     }
-    Played { before: b.clone(), piece, colour, from: mv.from, to, captured, rook, promotion: mv.promotion, san: display_san_move(b, mv).to_string() }
+    Played { before: b.clone(), piece, colour, from: mv.from, to, captured, rook, promotion: mv.promotion, san: display_san_move(b, mv).to_string(), lost: false }
+}
+
+/// The position after a capture whose piece lost its duel: it is gone, the
+/// one it came for stands, and the other side is to move. None when that
+/// would leave the taker's own king open to be taken: with his life at
+/// stake there is no duel, and chess decides as it always has. (That keeps
+/// check and mate what they are.)
+pub fn beaten(b: &Board, mv: Move) -> Option<Board> {
+    let us = b.side_to_move();
+    let p = describe(b, mv);
+    p.captured?;
+    let mut n = BoardBuilder::from_board(b);
+    if p.piece != Piece::King {
+        *n.square_mut(mv.from) = None;
+        let rights = &mut n.castle_rights[us as usize];
+        if p.piece == Piece::Rook && mv.from.rank() == Rank::First.relative_to(us) {
+            if rights.short == Some(mv.from.file()) {
+                rights.short = None;
+            }
+            if rights.long == Some(mv.from.file()) {
+                rights.long = None;
+            }
+        }
+        n.halfmove_clock = 0;
+    } else {
+        // he has left his square and come back
+        n.castle_rights[us as usize].short = None;
+        n.castle_rights[us as usize].long = None;
+        n.halfmove_clock = (n.halfmove_clock + 1).min(100);
+    }
+    n.en_passant = None;
+    n.side_to_move = !us;
+    if us == Color::Black {
+        n.fullmove_number = n.fullmove_number.saturating_add(1);
+    }
+    n.build().ok()
 }
 
 pub struct Game {
@@ -186,6 +225,18 @@ impl Game {
         self.board.play_unchecked(mv);
         self.played.push(p.clone());
         p
+    }
+
+    /// The capture was tried and its piece lost the duel.
+    pub fn lose(&mut self, mv: Move) {
+        let Some(after) = beaten(&self.board, mv) else { return };
+        let mut p = describe(&self.board, mv);
+        p.lost = true;
+        p.captured = None;
+        // "Nxd5" without what the capture would have done
+        p.san = format!("{} ✗", p.san.trim_end_matches(['+', '#']));
+        self.board = after;
+        self.played.push(p);
     }
 
     pub fn undo(&mut self) -> bool {
@@ -243,6 +294,9 @@ impl Game {
         for p in &self.played {
             if let Some((k, _)) = p.captured {
                 if p.colour == Color::White { w.push(k) } else { b.push(k) }
+            }
+            if p.lost && p.piece != Piece::King {
+                if p.colour == Color::White { b.push(p.piece) } else { w.push(p.piece) }
             }
         }
         w.sort_by_key(|&k| -value(k));
@@ -320,6 +374,40 @@ mod tests {
         assert_eq!(g.status(), Status::Repetition);
         assert!(g.undo());
         assert_eq!(g.status(), Status::Playing);
+    }
+
+    #[test]
+    fn a_lost_duel_takes_the_taker() {
+        let mut g = Game::new();
+        for (a, b) in [("e2", "e4"), ("d7", "d5")] {
+            let m = find_move(&g.board, sq(a), sq(b), None).unwrap();
+            g.play(m);
+        }
+        let m = find_move(&g.board, sq("e4"), sq("d5"), None).unwrap();
+        g.lose(m);
+        assert_eq!(g.board.piece_on(sq("e4")), None);
+        assert_eq!(g.board.color_on(sq("d5")), Some(Color::Black));
+        assert_eq!(g.board.side_to_move(), Color::Black);
+        assert_eq!(g.taken(), (vec![], vec![Piece::Pawn]));
+        assert_eq!(g.lines().last().unwrap().trim(), "2. exd5 ✗");
+        assert!(g.undo());
+        assert_eq!(g.board.color_on(sq("e4")), Some(Color::White));
+    }
+
+    #[test]
+    fn no_duel_when_the_king_would_pay() {
+        // the e-file rook is pinned: were it to fall taking e7, e1 is open
+        let b: Board = "4r1k1/4q3/8/8/8/8/4R3/4K3 w - - 0 1".parse().unwrap();
+        let m = find_move(&b, sq("e2"), sq("e7"), None).unwrap();
+        assert!(beaten(&b, m).is_none());
+        // in check, taking the checker: chess decides
+        let b: Board = "6k1/8/8/8/8/3n4/2P5/4K3 w - - 0 1".parse().unwrap();
+        assert!(beaten(&b, find_move(&b, sq("c2"), sq("d3"), None).unwrap()).is_none());
+        // a king who loses goes home and may not castle
+        let b: Board = "6k1/8/8/8/8/8/3n4/4K2R w K - 0 1".parse().unwrap();
+        let after = beaten(&b, find_move(&b, sq("e1"), sq("d2"), None).unwrap()).unwrap();
+        assert_eq!(after.king(Color::White), sq("e1"));
+        assert_eq!(after.castle_rights(Color::White).short, None);
     }
 
     #[test]

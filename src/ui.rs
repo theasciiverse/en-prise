@@ -8,7 +8,9 @@ use ratatui::style::{Color, Modifier, Style};
 use crate::app::{App, MENU, Mode};
 use crate::game::{self, Status, glyph};
 use crate::raster::Canvas;
-use crate::scene::Scene;
+use crate::duel;
+use crate::ring;
+use crate::scene::{self, Scene};
 
 const AMBER: Color = Color::Rgb(255, 176, 0);
 const GREEN: Color = Color::Rgb(80, 250, 123);
@@ -39,16 +41,10 @@ pub fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
     if app.canvas.as_ref().is_none_or(|c| c.w != w || c.h != h) {
         app.canvas = Some(Canvas::new(w, h));
     }
-    let v = app.view();
-    let mut scene = Scene::new(&v.cam, w, h, app.y_scale);
-    scene.pulse = 0.5 + 0.5 * (app.time * 4.0).sin();
-    let canvas = app.canvas.as_mut().expect("a canvas");
-    scene.draw(canvas, &v.figures, &v.marks, &v.fx);
-    canvas.blit(buf, view);
-    put(buf, view.x + 2, view.y + 1, "EN PRISE", Style::default().fg(AMBER).add_modifier(Modifier::BOLD), view.width);
-    if let Some(t) = app.fight_title() {
-        let x = view.x + view.width.saturating_sub(t.chars().count() as u16) / 2;
-        put(buf, x, view.y + view.height.saturating_sub(2), &t, Style::default().fg(AMBER).add_modifier(Modifier::BOLD), view.width);
+    if app.bout.as_ref().is_some_and(|b| b.inside()) {
+        bout(app, view, buf);
+    } else {
+        board(app, view, buf);
     }
     if with_panel {
         side(app, Rect { x: area.x + area.width - PANEL_W, width: PANEL_W, ..area }, buf);
@@ -70,8 +66,96 @@ pub fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
     }
 }
 
+const GOLD: Color = Color::Rgb(255, 214, 90);
+
+/// The duel: the ring, two bars of health, and what the keys do.
+fn bout(app: &mut App, view: Rect, buf: &mut Buffer) {
+    let (w, h) = (view.width.max(1) as usize, view.height.max(1) as usize * 2);
+    let Some(b) = app.bout.as_ref() else { return };
+    let mut scene = Scene::new(&b.camera(), w, h, app.y_scale);
+    scene.pulse = 0.5 + 0.5 * (app.time * 6.0).sin();
+    let canvas = app.canvas.as_mut().expect("a canvas");
+    let (figs, fx) = b.figures();
+    let d = &b.duel;
+    let place = scene::Ring { floor: ring::floor(d.square), full: duel::RING, r: d.ring(), pillars: &d.pillars, pillar: duel::PILLAR };
+    scene.draw_ring(canvas, &place, &figs, &fx);
+    canvas.blit(buf, view);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let half = view.width / 2;
+    let long = half.saturating_sub(4);
+    for (i, f) in d.f.iter().enumerate() {
+        let colour = if f.colour == cozy_chess::Color::White { GOLD } else { RED };
+        let you = if b.human[i] && !(b.human[0] && b.human[1]) { " (you)" } else { "" };
+        let name = format!("{} {}{you}", game::side(f.colour), game::name(f.piece)).to_uppercase();
+        let k = (f.health / f.full).clamp(0.0, 1.0);
+        let eighths = (k * long as f32 * 8.0).ceil() as usize;
+        let shown = if f.hurt < 0.12 { Color::Rgb(255, 255, 255) } else if k < 0.3 { RED } else { GREEN };
+        let x0 = if i == 0 { view.x + 2 } else { view.x + view.width - 2 - long };
+        let at = if i == 0 { x0 } else { x0 + long.saturating_sub(name.chars().count() as u16) };
+        put(buf, at, view.y, &name, bold.fg(colour), long);
+        for c in 0..long {
+            // both bars run down toward the middle
+            let cell = if i == 0 { c } else { long - 1 - c } as usize;
+            let full = eighths / 8 > cell;
+            if let Some(q) = buf.cell_mut((x0 + c, view.y + 1)) {
+                q.set_symbol(if full || eighths > cell * 8 { "▆" } else { "▁" });
+                q.set_fg(if full || eighths > cell * 8 { shown } else { DIM });
+            }
+        }
+    }
+    let middle = |buf: &mut Buffer, y: u16, s: &str, style: Style| {
+        if s.is_empty() {
+            return;
+        }
+        let s = format!(" {s} ");
+        put(buf, view.x + view.width.saturating_sub(s.chars().count() as u16) / 2, y, &s, style.bg(PANEL_BG), view.width);
+    };
+    let bottom = view.y + view.height.saturating_sub(1);
+    if b.ready() {
+        middle(buf, view.y + 4, &format!("{}  FOR  {}", game::name(b.p.piece).to_uppercase(), d.square.to_string().to_uppercase()), bold.fg(AMBER));
+        if let Some(f) = d.f.iter().find(|f| duel::home(f.colour, d.square)) {
+            middle(buf, view.y + 5, &format!("{} stands on its own colour: more health", game::side(f.colour)), Style::default().fg(TEXT));
+        }
+    } else if let Some(win) = d.winner {
+        let king = d.f[0].piece == cozy_chess::Piece::King;
+        let s = if win == 0 { "THE SQUARE IS TAKEN" } else if king { "THE KING IS DRIVEN BACK" } else { "THE SQUARE HOLDS" };
+        middle(buf, view.y + 4, s, bold.fg(AMBER));
+    } else if d.ring() < duel::RING {
+        middle(buf, view.y + 3, "THE RING IS CLOSING", bold.fg(RED));
+    }
+    let keys = match b.human {
+        [true, true] => "White: WASD, Space, C     Black: arrows, Enter, /",
+        [false, false] if app.mode == Mode::Watch => "",
+        [false, false] => "Tab: take over again",
+        _ => "arrows walk   Space strike   X dodge   Tab let it fight",
+    };
+    middle(buf, bottom, keys, Style::default().fg(TEXT));
+    let [a, c] = b.human;
+    if a != c {
+        middle(buf, bottom - 1, duel::weapon(d.f[if a { 0 } else { 1 }].piece), Style::default().fg(GOLD));
+    }
+}
+
+fn board(app: &mut App, view: Rect, buf: &mut Buffer) {
+    let (w, h) = (view.width.max(1) as usize, view.height.max(1) as usize * 2);
+    let v = app.view();
+    let mut scene = Scene::new(&v.cam, w, h, app.y_scale);
+    scene.pulse = 0.5 + 0.5 * (app.time * 4.0).sin();
+    let canvas = app.canvas.as_mut().expect("a canvas");
+    scene.draw(canvas, &v.figures, &v.marks, &v.fx);
+    canvas.blit(buf, view);
+    put(buf, view.x + 2, view.y + 1, "EN PRISE", Style::default().fg(AMBER).add_modifier(Modifier::BOLD), view.width);
+    if let Some(t) = app.fight_title() {
+        let x = view.x + view.width.saturating_sub(t.chars().count() as u16) / 2;
+        put(buf, x, view.y + view.height.saturating_sub(2), &t, Style::default().fg(AMBER).add_modifier(Modifier::BOLD), view.width);
+    }
+}
+
 fn status_line(app: &App) -> (String, Color) {
     let b = &app.game.board;
+    if let Some(d) = &app.bout {
+        return (format!("{} fights for {}", game::side(d.p.colour), d.duel.square), AMBER);
+    }
     match app.status() {
         _ if app.anim.is_some() => {
             let a = app.anim.as_ref().unwrap();
@@ -155,7 +239,7 @@ fn side(app: &App, area: Rect, buf: &mut Buffer) {
         put(buf, x0, y, l, Style::default().fg(TEXT), w);
         y += 1;
     }
-    let keys = if app.anim.is_some() { "Space: skip the fight" } else { "click, or arrows+Enter" };
+    let keys = if app.bout.is_some() { "a duel!" } else if app.anim.is_some() { "Space: skip the fight" } else { "click, or arrows+Enter" };
     put(buf, x0, area.y + area.height - 3, keys, Style::default().fg(DIM), w);
     put(buf, x0, area.y + area.height - 2, "u back ,. turn d fights", Style::default().fg(DIM), w);
     put(buf, x0, area.y + area.height - 1, "Esc menu ? help q quit", Style::default().fg(DIM), w);
@@ -183,6 +267,7 @@ fn menu(app: &App, sel: usize, area: Rect, buf: &mut Buffer) {
         let text = match *item {
             "Strength" => format!("Strength: {}", app.strength.name()),
             "Fights" => format!("Fights: {}", app.style.name()),
+            "Captures" => format!("Captures: {}", if app.duels { "you fight!" } else { "as in chess" }),
             _ => item.to_string(),
         };
         let style = if i == sel { Style::default().fg(Color::Black).bg(AMBER) } else { Style::default().fg(TEXT).bg(PANEL_BG) };
@@ -205,6 +290,10 @@ fn help(area: Rect, buf: &mut Buffer) {
         "",
         "A piece of yours glowing red is en prise:",
         "it is about to meet one of the above.",
+        "",
+        "Captures: you fight! (menu, or --duel):",
+        "the two really fight, and the taker can",
+        "lose. Arrows walk, Space strikes, X dodges.",
         "",
         "Space  skip a fight     d  fights full,",
         "u      take back           quick or off",

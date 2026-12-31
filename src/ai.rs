@@ -2,7 +2,8 @@
 //! search at the leaves, material and simple square tables. Runs in its own
 //! thread; it plays sound chess, not grandmaster chess.
 
-use crate::game::{insufficient, legal_moves, value};
+use crate::duel::odds;
+use crate::game::{beaten, describe, insufficient, legal_moves, value};
 use crate::rng::Rng;
 use cozy_chess::{Board, Color, GameStatus, Move, Piece, Square};
 use std::time::{Duration, Instant};
@@ -30,6 +31,10 @@ impl Strength {
             Strength::Normal => Strength::Hard,
             Strength::Hard => Strength::Easy,
         }
+    }
+    /// 0, 1, 2: how good its hands are in a duel
+    pub fn level(self) -> usize {
+        self as usize
     }
     /// (deepest search, time per move, random noise in centipawns)
     fn settings(self) -> (u32, Duration, i32) {
@@ -275,7 +280,7 @@ impl Search {
 
 /// The computer's move, None when it has none. `history` is every position
 /// of the game so far, for repetitions.
-pub fn choose(b: &Board, history: &[u64], strength: Strength, rng: &mut Rng) -> Option<Move> {
+pub fn choose(b: &Board, history: &[u64], strength: Strength, duels: bool, rng: &mut Rng) -> Option<Move> {
     let (max_depth, time, noise) = strength.settings();
     let start = Instant::now();
     let mut path = history.to_vec();
@@ -298,8 +303,23 @@ pub fn choose(b: &Board, history: &[u64], strength: Strength, rng: &mut Rng) -> 
             c.play_unchecked(m);
             s.path.push(c.hash());
             let jitter = if noise > 0 { (rng.next() % (2 * noise as u64 + 1)) as i32 - noise } else { 0 };
-            let score = -s.negamax(&c, depth - 1, -MATE * 2, -alpha + noise, 1) + jitter;
+            let fallen = if duels { beaten(b, m) } else { None };
+            // a capture that must be fought for is weighed whole, not only
+            // against the best so far
+            let floor = if fallen.is_some() { MATE * 2 } else { -alpha + noise };
+            let mut score = -s.negamax(&c, depth - 1, -MATE * 2, floor, 1) + jitter;
             s.path.pop();
+            if let Some(f) = fallen {
+                let d = describe(b, m);
+                let win = odds(strength.level(), d.piece, d.captured.map_or(Piece::Pawn, |(k, _)| k));
+                s.path.push(f.hash());
+                let lost = -s.negamax(&f, depth - 1, -MATE * 2, MATE * 2, 1);
+                s.path.pop();
+                // a mate that may not happen is worth a great deal, not
+                // everything
+                let (won, lost) = (score.clamp(-3000, 3000), lost.clamp(-3000, 3000));
+                score = (won as f32 * win + lost as f32 * (1.0 - win)) as i32;
+            }
             if s.stopped {
                 break;
             }
@@ -328,20 +348,32 @@ pub fn choose(b: &Board, history: &[u64], strength: Strength, rng: &mut Rng) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Game, Status, describe};
+    use crate::game::{Game, Status};
 
     #[test]
     fn mates_in_one() {
         // back-rank mate: Re8#
         let b: Board = "6k1/5ppp/8/8/8/8/8/4R1K1 w - - 0 1".parse().unwrap();
-        let m = choose(&b, &[], Strength::Normal, &mut Rng::new(1)).unwrap();
+        let m = choose(&b, &[], Strength::Normal, false, &mut Rng::new(1)).unwrap();
         assert_eq!(describe(&b, m).san, "Re8#");
+    }
+
+    #[test]
+    fn a_queen_is_not_sent_to_fight_for_a_defended_pawn_nor_a_pawn_sent_to_a_queen_for_nothing() {
+        // a rook may take a loose knight, or give mate for certain: it mates
+        let b: Board = "6k1/5ppp/8/8/n7/8/8/R3R1K1 w - - 0 1".parse().unwrap();
+        let m = choose(&b, &[], Strength::Normal, true, &mut Rng::new(1)).unwrap();
+        assert_eq!(describe(&b, m).san, "Re8#");
+        // two ways to take a rook: the knight eats rooks, the pawn does not
+        let b: Board = "6k1/8/8/3r4/4P3/2N5/8/6K1 w - - 0 1".parse().unwrap();
+        let m = choose(&b, &[], Strength::Normal, true, &mut Rng::new(1)).unwrap();
+        assert_eq!(describe(&b, m).san, "Nxd5");
     }
 
     #[test]
     fn takes_a_free_queen() {
         let b: Board = "4k3/8/2q5/8/3N4/8/8/4K3 w - - 0 1".parse().unwrap();
-        let m = choose(&b, &[], Strength::Normal, &mut Rng::new(1)).unwrap();
+        let m = choose(&b, &[], Strength::Normal, false, &mut Rng::new(1)).unwrap();
         assert_eq!(describe(&b, m).san, "Nxc6");
     }
 
@@ -353,7 +385,7 @@ mod tests {
             if g.status() != Status::Playing {
                 break;
             }
-            let m = choose(&g.board, &g.hashes(), Strength::Easy, &mut rng).expect("a move");
+            let m = choose(&g.board, &g.hashes(), Strength::Easy, false, &mut rng).expect("a move");
             g.play(m);
         }
     }

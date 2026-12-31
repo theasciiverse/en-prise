@@ -3,8 +3,11 @@
 //! Möbius Chess.)
 
 use rodio::buffer::SamplesBuffer;
-use rodio::{MixerDeviceSink, Source};
+use rodio::Source;
+use rodio::mixer::Mixer;
 use std::num::NonZero;
+use std::sync::mpsc::channel;
+use std::time::Duration;
 
 const RATE: u32 = 44_100;
 
@@ -40,7 +43,7 @@ pub enum Sound {
 }
 
 pub struct Audio {
-    sink: Option<MixerDeviceSink>,
+    sink: Option<Mixer>,
     pub muted: bool,
 }
 
@@ -84,13 +87,31 @@ fn note(out: &mut Vec<f32>, wave: Wave, f0: f32, f1: f32, secs: f32, vol: f32) {
 
 impl Audio {
     pub fn new(muted: bool) -> Audio {
-        let sink = match rodio::DeviceSinkBuilder::open_default_sink() {
+        // The device is opened on a thread of its own, which then keeps it:
+        // where no sound server answers, the system's library now and then
+        // never comes back (one start in 150), and the game must not wait.
+        let (tx, rx) = channel();
+        std::thread::spawn(move || match rodio::DeviceSinkBuilder::open_default_sink() {
             Ok(mut s) => {
                 s.log_on_drop(false);
-                Some(s)
+                if tx.send(Ok(s.mixer().clone())).is_ok() {
+                    loop {
+                        std::thread::park();
+                    }
+                }
             }
             Err(e) => {
+                let _ = tx.send(Err(e.to_string()));
+            }
+        });
+        let sink = match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(m)) => Some(m),
+            Ok(Err(e)) => {
                 log::warn!("no audio: {e}");
+                None
+            }
+            Err(_) => {
+                log::warn!("no audio: the device does not answer");
                 None
             }
         };
@@ -185,6 +206,6 @@ impl Audio {
             }
         }
         let buf = SamplesBuffer::new(NonZero::new(1).unwrap(), NonZero::new(RATE).unwrap(), v);
-        sink.mixer().add(buf.amplify(0.8));
+        sink.add(buf.amplify(0.8));
     }
 }
