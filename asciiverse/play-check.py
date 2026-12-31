@@ -73,6 +73,7 @@ class Run:
             self.read(0.05)
             pid, status = os.waitpid(self.pid, os.WNOHANG)
             if pid:
+                self.read(0.1)  # what it wrote last may still be on its way
                 tail = bytes(self.out[-300:])
                 return os.waitstatus_to_exitcode(status) == 0 and b"\x1b[?25h" in tail and b"\x1b[?1049l" in tail
         os.kill(self.pid, 9)

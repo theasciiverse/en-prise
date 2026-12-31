@@ -114,7 +114,7 @@ fn bout(app: &mut App, view: Rect, buf: &mut Buffer) {
     if b.ready() {
         middle(buf, view.y + 4, &format!("{}  FOR  {}", game::name(b.p.piece).to_uppercase(), d.square.to_string().to_uppercase()), bold.fg(AMBER));
         if let Some(f) = d.f.iter().find(|f| duel::home(f.colour, d.square)) {
-            middle(buf, view.y + 5, &format!("{} stands on its own colour: more health", game::side(f.colour)), Style::default().fg(TEXT));
+            middle(buf, view.y + 5, &format!("{} stands on its own color: more health", game::side(f.colour)), Style::default().fg(TEXT));
         }
     } else if let Some(win) = d.winner {
         let king = d.f[0].piece == cozy_chess::Piece::King;

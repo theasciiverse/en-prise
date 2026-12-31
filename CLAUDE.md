@@ -99,6 +99,7 @@ moves with what they took, state changes, a snapshot every 500 ms.
 - Tags `vX.Y.Z`; `.github/workflows/release.yml` from Möbius Chess (glibc
   Linux needing libasound2, macOS, Windows)
 - Preview `asciiverse/en-prise.cast` by `asciiverse/record-preview.sh`:
-  watch mode, Normal, seed 7, 45 s at 10 frames a second, 5.8 MB;
-  thumbnail at 20 s (8. Nxc6, the knight's fight close up)
+  watch mode, Easy, seed 7, 60 s: shown fights, then the menu turns on
+  duels; thumbnail at 36.2 s (the queen's ring). Duels vary a little from
+  run to run: look for the ring again after recording
 - Catalog drafts in `asciiverse/en-prise.toml` and `.md`, for `hub/catalog`

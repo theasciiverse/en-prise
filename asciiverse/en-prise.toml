@@ -30,11 +30,11 @@ mouse = true
 
 system_deps = ["libasound2"]
 
-# 100x30, asciiverse/record-preview.sh: the computer plays itself with the
-# fights in full; the still is 8. Nxc6, the knight's fight close up
+# 100x30, asciiverse/record-preview.sh: the computer plays itself, first with
+# the fights shown, then as duels; the still is the queen in the ring
 [media]
 cast = "asciiverse/en-prise.cast"
-thumbnail_at = 20.0
+thumbnail_at = 36.2
 
 [release]
 source = "github"

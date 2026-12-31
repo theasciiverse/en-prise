@@ -238,7 +238,7 @@ impl Duel {
             }
         };
         // the pillars stand differently on every square, the same for both
-        let turn = (square as usize * 7 % 16) as f32 / 16.0 * 1.2 + 0.5;
+        let turn = (square as usize * 7 % 16) as f32 / 16.0 * 0.6 + 0.5;
         let r = 1.25 + 0.25 * (square as usize % 3) as f32;
         let pillars = if square as usize % 4 == 3 {
             vec![(0.0, 1.2), (0.0, -1.2)]
